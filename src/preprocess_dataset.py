@@ -1,68 +1,148 @@
 
-import os
 import pandas as pd
-
+import os
+from pathlib import Path
 from sklearn.model_selection import train_test_split
 
-print("SECUREML GUARDIAN - DATA PREPROCESSING")
+print("=" * 55)
+print("       SECUREML GUARDIAN - DATA PREPROCESSING")
+print("=" * 55)
 
-# 1. Load original dataset
-df = pd.read_csv("dataset/phishing_websites.csv")
+# 1. Define project paths
+PROJECT_DIR = Path(__file__).resolve().parent.parent
 
-print("\nActual Column Names:")
-print(df.columns.tolist())
+INPUT_FILE = PROJECT_DIR / "dataset" / "phishing_websites.csv"
+OUTPUT_DIR = PROJECT_DIR / "dataset" / "processed"
 
-print("\nOriginal Dataset:", df.shape)
+# 2. Create processed folder
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# 2. Identify target
-target_column = "Result"
+# 3. Load original dataset
+print("\n[1] Loading dataset...")
 
-if target_column not in df.columns:
-    raise ValueError("Target column Result not found!")
+df = pd.read_csv(INPUT_FILE)
 
-# 3. Check original labels
-print("\nOriginal Labels:")
+print("Original dataset shape:", df.shape)
+
+# 4. Clean column names
+df.columns = df.columns.astype(str).str.strip()
+
+# 5. Identify target column
+print("\n[2] Identifying target column...")
+
+possible_targets = [
+    "Result",
+    "result",
+    "class",
+    "Class",
+    "label",
+    "Label",
+    "target",
+    "Target"
+]
+
+target_column = next(
+    (col for col in possible_targets if col in df.columns),
+    df.columns[-1]
+)
+
+print("Target column identified:", repr(target_column))
+print("Target values:")
 print(df[target_column].value_counts())
 
-if set(df[target_column].dropna().unique()) != {-1, 1}:
-    raise ValueError("Unexpected target labels. Inspect the dataset.")
+# 6. Check missing values
+print("\n[3] Checking missing values...")
 
-# 4. Check missing values
-print("\nMissing Values:", df.isnull().sum().sum())
+missing_values = df.isnull().sum().sum()
 
-if df.isnull().sum().sum() > 0:
+print("Total missing values:", missing_values)
+
+if missing_values > 0:
     df = df.dropna()
+    print("Rows with missing values removed.")
 
-# 5. Remove exact duplicate rows
+# 7. Remove exact duplicate rows
+print("\n[4] Removing duplicate records...")
+
+duplicates = df.duplicated().sum()
+
+print("Duplicate rows found:", duplicates)
+
 df = df.drop_duplicates()
 
-# 6. Check conflicting labels for identical features
+print("Dataset shape after duplicate removal:", df.shape)
+
+# 8. Check conflicting labels for identical features
+print("\n[5] Checking conflicting labels...")
+
 feature_columns = [
     col for col in df.columns if col != target_column
 ]
 
-conflicts = (
+conflict_counts = (
     df.groupby(feature_columns, dropna=False)[target_column]
     .nunique()
 )
 
-if (conflicts > 1).any():
-    raise ValueError(
-        "Identical features have conflicting labels. "
-        "Review these records before training."
+conflicting_features = conflict_counts[
+    conflict_counts > 1
+].index
+
+if len(conflicting_features) > 0:
+    print("Conflicting feature combinations:", len(conflicting_features))
+
+    feature_index = pd.MultiIndex.from_frame(
+        df[feature_columns]
     )
 
-# 7. Remove repeated feature combinations
-df = df.drop_duplicates(subset=feature_columns)
+    df = df.loc[
+        ~feature_index.isin(conflicting_features)
+    ].copy()
 
-# 8. Separate features and labels
-X = df[feature_columns].copy()
-y = df[target_column].map({1: 0, -1: 1})
+    print("Conflicting records removed.")
+else:
+    print("No conflicting labels found.")
 
-if y.isnull().any():
-    raise ValueError("Unexpected labels after conversion!")
+# 9. Separate features and target
+print("\n[6] Separating features and target...")
 
-# 9. Split training and testing data
+X = df.drop(columns=[target_column])
+y = df[target_column]
+
+# 10. Convert target labels
+print("\n[7] Converting target labels...")
+
+# UCI Phishing Websites dataset:
+# -1 = Phishing
+#  1 = Legitimate
+label_mapping = {
+    -1: 1,
+    1: 0
+}
+
+unique_labels = set(y.unique())
+
+if unique_labels == {-1, 1}:
+    y = y.map(label_mapping)
+    print("Labels converted: 0 = Legitimate, 1 = Phishing")
+
+elif unique_labels == {0, 1}:
+    print("Dataset already has binary labels (0 and 1).")
+    print("Assuming 0 = Legitimate and 1 = Phishing.")
+
+else:
+    raise ValueError(
+        f"Unexpected target labels: {unique_labels}. "
+        "Check the dataset labels before mapping them."
+    )
+
+# 11. Create cleaned dataset
+cleaned_df = X.copy()
+cleaned_df[target_column] = y
+
+# 12. Split training and testing data
+print("\n[8] Splitting dataset...")
+
 X_train, X_test, y_train, y_test = train_test_split(
     X,
     y,
@@ -71,44 +151,49 @@ X_train, X_test, y_train, y_test = train_test_split(
     stratify=y
 )
 
-# 10. Save prepared dataset
-os.makedirs("dataset/processed", exist_ok=True)
+train_df = X_train.copy()
+train_df[target_column] = y_train
 
-df_processed = X.copy()
-df_processed["label"] = y
+test_df = X_test.copy()
+test_df[target_column] = y_test
 
-df_processed.to_csv(
-    "dataset/processed/cleaned_dataset.csv",
+# 13. Save all CSV files
+print("\n[9] Saving processed datasets...")
+
+cleaned_df.to_csv(
+    OUTPUT_DIR / "cleaned_dataset.csv",
     index=False
 )
 
-train_data = X_train.copy()
-train_data["label"] = y_train
-
-test_data = X_test.copy()
-test_data["label"] = y_test
-
-train_data.to_csv(
-    "dataset/processed/train.csv",
+train_df.to_csv(
+    OUTPUT_DIR / "train.csv",
     index=False
 )
 
-test_data.to_csv(
-    "dataset/processed/test.csv",
+test_df.to_csv(
+    OUTPUT_DIR / "test.csv",
     index=False
 )
 
-# 11. Display final results
-print("\n========== PREPROCESSING RESULTS ==========")
+# 14. Display final results
+print("\n" + "=" * 55)
+print("             PREPROCESSING COMPLETED")
+print("=" * 55)
 
-print("Cleaned Dataset:", df_processed.shape)
-print("Training Dataset:", X_train.shape)
-print("Testing Dataset:", X_test.shape)
+print("\nCleaned dataset:", cleaned_df.shape)
+print("Training dataset:", train_df.shape)
+print("Testing dataset:", test_df.shape)
 
-print("\nTraining Label Distribution:")
+print("\nTraining label distribution:")
 print(y_train.value_counts())
 
-print("\nTesting Label Distribution:")
+print("\nTesting label distribution:")
 print(y_test.value_counts())
 
-print("\nPreprocessing Completed Successfully!")
+print("\nFiles saved successfully:")
+
+print(OUTPUT_DIR / "cleaned_dataset.csv")
+print(OUTPUT_DIR / "train.csv")
+print(OUTPUT_DIR / "test.csv")
+
+print("\nDay 3 preprocessing completed successfully!")
